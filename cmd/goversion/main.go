@@ -36,27 +36,15 @@ var version = "dev"
 const notInstalled = "<not installed>"
 
 // deps holds the side-effecting dependencies run() pulls on. Tests inject
-// fakes; production wiring lives in main().
+// fakes for any field; nil fields are filled in with production defaults
+// after flag parsing (so the HTTP client's Timeout can reflect -timeout).
 type deps struct {
 	fetchLatest func(ctx context.Context) (string, error)
 	detectLocal func(ctx context.Context) (string, error)
 }
 
 func main() {
-	// The http.Client has no Timeout of its own — cancellation is driven by
-	// the per-call context (set up in run() from the -timeout flag), which
-	// net/http honors via http.NewRequestWithContext.
-	client := &http.Client{}
-	d := deps{
-		fetchLatest: func(ctx context.Context) (string, error) {
-			return latest.Fetcher{
-				Client:    client,
-				UserAgent: fmt.Sprintf("goversion/%s (+https://github.com/olivere/goversion)", version),
-			}.Fetch(ctx)
-		},
-		detectLocal: local.Detect,
-	}
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, d))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, deps{}))
 }
 
 func run(args []string, stdout, stderr io.Writer, d deps) int {
@@ -79,6 +67,22 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 	if *showVersion {
 		fmt.Fprintf(stdout, "goversion %s\n", version)
 		return 0
+	}
+
+	// Fill in production defaults for anything the caller didn't inject. We do
+	// this AFTER flag parsing so the HTTP client's Timeout gets the value the
+	// user actually chose. Context cancellation covers the same ground, but
+	// Client.Timeout is cheap belt-and-suspenders — and deliberately NOT
+	// http.DefaultClient, which is a package-global mutable anyone can change.
+	if d.fetchLatest == nil {
+		client := &http.Client{Timeout: *timeout}
+		d.fetchLatest = latest.Fetcher{
+			Client:    client,
+			UserAgent: fmt.Sprintf("goversion/%s (+https://github.com/olivere/goversion)", version),
+		}.Fetch
+	}
+	if d.detectLocal == nil {
+		d.detectLocal = local.Detect
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
